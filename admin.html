@@ -1709,6 +1709,49 @@ input:focus, textarea:focus, select:focus { outline: none; }
         </div>
       </div>
 
+      <!-- ── 📅 批次對齊到期日 ── -->
+      <div class="collapsible" id="batchAlignCollapsible" style="margin-bottom:10px;">
+        <div class="collapsible-head" id="batchAlignHead">
+          <span>📅 批次對齊到期日</span>
+          <span class="chevron">›</span>
+        </div>
+        <div class="collapsible-body" style="display:none;padding-top:10px;">
+          <div style="font-size:12px;color:var(--ink2);line-height:1.6;margin-bottom:10px;">
+            貼上卡號（換行、逗號或空白分隔都可以），把到期日統一設成指定日期 23:59:59。<br>
+            一定要先按「預覽」，確認清單後才能執行。已開無限更新的卡，無限更新期限會一起對齊。
+          </div>
+          <textarea id="alignCardIds" rows="5" placeholder="TW0101&#10;TW0102&#10;TW0103" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:12px;padding:8px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:8px;"></textarea>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;font-size:12px;">
+            <label>目標到期日 <input type="date" id="alignTargetDate" value="2027-12-31" style="padding:4px;"></label>
+            <label><input type="checkbox" id="alignAllowShorten"> 原到期日較晚的也縮短</label>
+            <label><input type="checkbox" id="alignAllowBlank"> 沒有到期日的也設定</label>
+          </div>
+          <button class="btn btn-soft btn-sm" id="btnAlignPreview" style="margin-bottom:10px;">🔍 預覽</button>
+          <div id="alignPreviewWrap" style="display:none;margin-bottom:10px;">
+            <div id="alignSummary" style="padding:6px 10px;background:var(--surface2);border-radius:var(--radius-sm);font-size:13px;font-weight:700;margin-bottom:6px;white-space:pre-line;"></div>
+            <div style="overflow-x:auto;max-height:260px;overflow-y:auto;">
+              <table style="width:100%;font-size:11px;border-collapse:collapse;min-width:420px;">
+                <thead style="background:var(--surface2);position:sticky;top:0;"><tr>
+                  <th style="padding:4px 8px;border:1px solid var(--border);">卡號</th>
+                  <th style="padding:4px 8px;border:1px solid var(--border);">姓名</th>
+                  <th style="padding:4px 8px;border:1px solid var(--border);">原到期日</th>
+                  <th style="padding:4px 8px;border:1px solid var(--border);">相差天數</th>
+                  <th style="padding:4px 8px;border:1px solid var(--border);">處理</th>
+                </tr></thead>
+                <tbody id="alignPreviewBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="alignActions" style="display:none;margin-bottom:8px;">
+            <button class="btn btn-primary btn-full" id="btnStartAlign">📅 確認執行對齊</button>
+          </div>
+          <div id="alignLogWrap" style="display:none;">
+            <div id="alignProgressText" style="font-size:12px;color:var(--ink2);margin-bottom:4px;"></div>
+            <div id="alignLogList" style="max-height:200px;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px;font-size:12px;font-family:monospace;line-height:1.8;"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- ── 📷 照片壓縮上傳 ── -->
       <div class="collapsible" id="photoUploadCollapsible" style="margin-bottom:10px;">
         <div class="collapsible-head" id="photoUploadHead">

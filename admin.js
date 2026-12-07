@@ -3265,6 +3265,7 @@ function bindInit() {
       ["batchDeliveryHead","batchDeliveryCollapsible"],
       ["batchUpdateHead","batchUpdateCollapsible"],
       ["batchRenewHead","batchRenewCollapsible"],
+      ["batchAlignHead","batchAlignCollapsible"],
     ].forEach(([headId, colId]) => {
       const h = document.getElementById(headId);
       const c = document.getElementById(colId);
@@ -3419,6 +3420,114 @@ function bindInit() {
       if (!confirm(`確定要幫 ${renewCards.length} 張卡續約 365 天嗎？`)) return;
       runBatchOp("adminBatchRenewCards", { cards: renewCards },
         "renewLogWrap","renewLogList","renewProgressText", startRenewBtn, "🔄 開始批次續約");
+    });
+
+    // ── 📅 批次對齊到期日 ──
+    const alignPreviewBtn = document.getElementById("btnAlignPreview");
+    const alignStartBtn = document.getElementById("btnStartAlign");
+    let alignPlan = null; // { ids, target, allowShorten, allowBlank }
+    const ALIGN_LABEL = {
+      extend: "✅ 延長", set: "✅ 新設定", shorten: "⚠️ 縮短", same: "— 已是目標日",
+      skip_later: "⏭ 跳過（原日期較晚）", skip_blank: "⏭ 跳過（沒有到期日）",
+      skip_unparsable: "⏭ 跳過（日期格式異常）", error: "❌ 找不到卡號"
+    };
+    const alignEsc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    function readAlignInputs() {
+      const ids = [...new Set((document.getElementById("alignCardIds")?.value || "")
+        .split(/[\s,，、]+/).map(s => s.trim().toUpperCase()).filter(Boolean))];
+      return {
+        ids,
+        target: document.getElementById("alignTargetDate")?.value || "",
+        allowShorten: !!document.getElementById("alignAllowShorten")?.checked,
+        allowBlank: !!document.getElementById("alignAllowBlank")?.checked
+      };
+    }
+    // 輸入改了就要重新預覽
+    ["alignCardIds","alignTargetDate","alignAllowShorten","alignAllowBlank"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", () => {
+        alignPlan = null;
+        const a = document.getElementById("alignActions"); if (a) a.style.display = "none";
+      });
+    });
+    if (alignPreviewBtn) alignPreviewBtn.addEventListener("click", async () => {
+      const inp = readAlignInputs();
+      if (!inp.ids.length) { showToast("⚠️ 請先貼上卡號"); return; }
+      if (!inp.target) { showToast("⚠️ 請選目標到期日"); return; }
+      alignPreviewBtn.disabled = true; alignPreviewBtn.textContent = "⏳ 預覽中…";
+      try {
+        const res = await gasPost("adminBatchAlignExpiry", {
+          card_ids: inp.ids, target_date: inp.target, dry_run: true,
+          allow_shorten: inp.allowShorten, allow_blank: inp.allowBlank
+        });
+        if (!res || !res.ok) throw new Error(res?.error || "預覽失敗");
+        const rows = res.results || [];
+        const willWrite = rows.filter(r => ["extend","set","shorten"].includes(r.action)).length;
+        const s = res.summary || {};
+        document.getElementById("alignSummary").textContent =
+          `共 ${rows.length} 張，將寫入 ${willWrite} 張 → ${res.target_expires_at}\n` +
+          Object.keys(s).map(k => `${ALIGN_LABEL[k] || k}：${s[k]}`).join("　");
+        document.getElementById("alignPreviewBody").innerHTML = rows.map(r => {
+          const warn = ["shorten","skip_later","error","skip_unparsable"].includes(r.action);
+          return `<tr style="${warn ? "background:#fff4e5;" : ""}">` +
+            [r.card_id, r.name, r.old_expires_at || "（空）",
+             r.diff_days == null ? "" : (r.diff_days > 0 ? "+" : "") + r.diff_days,
+             ALIGN_LABEL[r.action] || r.action]
+              .map(v => `<td style="padding:4px 8px;border:1px solid var(--border);">${alignEsc(v)}</td>`).join("") + "</tr>";
+        }).join("");
+        document.getElementById("alignPreviewWrap").style.display = "";
+        alignPlan = willWrite ? inp : null;
+        document.getElementById("alignActions").style.display = willWrite ? "" : "none";
+        if (!willWrite) showToast("ℹ️ 沒有需要寫入的卡");
+      } catch (err) {
+        showToast("❌ 預覽失敗：" + err.message);
+      } finally {
+        alignPreviewBtn.disabled = false; alignPreviewBtn.textContent = "🔍 預覽";
+      }
+    });
+    if (alignStartBtn) alignStartBtn.addEventListener("click", async () => {
+      if (!alignPlan) { showToast("⚠️ 請先預覽"); return; }
+      const plan = alignPlan;
+      const msg = `確定把 ${plan.ids.length} 張卡的到期日對齊到 ${plan.target}？` +
+        (plan.allowShorten ? "\n⚠️ 已勾選「縮短」：原日期較晚的卡會被縮短！" : "");
+      if (!confirm(msg)) return;
+      const logWrap = document.getElementById("alignLogWrap");
+      const logList = document.getElementById("alignLogList");
+      const progressEl = document.getElementById("alignProgressText");
+      const log = (t, ok) => {
+        const d = document.createElement("div");
+        d.style.color = ok === false ? "var(--danger)" : ok === true ? "var(--ok,#2d8a4e)" : "var(--ink2)";
+        d.textContent = t; logList.appendChild(d); logList.scrollTop = logList.scrollHeight;
+      };
+      alignStartBtn.disabled = true; alignStartBtn.textContent = "⏳ 執行中…";
+      logWrap.style.display = ""; logList.innerHTML = "";
+      const CHUNK = 50; let done = 0, written = 0, failed = 0;
+      for (let i = 0; i < plan.ids.length; i += CHUNK) {
+        const chunk = plan.ids.slice(i, i + CHUNK);
+        progressEl.textContent = `進度：${done} / ${plan.ids.length}`;
+        try {
+          const res = await gasPost("adminBatchAlignExpiry", {
+            card_ids: chunk, target_date: plan.target, dry_run: false,
+            allow_shorten: plan.allowShorten, allow_blank: plan.allowBlank
+          });
+          if (!res || !res.ok) throw new Error(res?.error || "執行失敗");
+          (res.results || []).forEach(r => {
+            done++;
+            const w = ["extend","set","shorten"].includes(r.action);
+            if (!r.ok) { failed++; log(`❌ ${r.card_id} ${r.name || ""} 失敗：${r.error || "未知"}`, false); }
+            else if (w) { written++; log(`✅ ${r.card_id} ${r.name || ""}：${r.old_expires_at || "（空）"} → ${r.new_expires_at}`, true); }
+            else log(`${ALIGN_LABEL[r.action] || r.action}　${r.card_id} ${r.name || ""}`);
+          });
+        } catch (err) {
+          log(`❌ 第 ${i / CHUNK + 1} 批失敗：${err.message}（已停止，可重新預覽後再執行，已對齊的卡會顯示「已是目標日」）`, false);
+          break;
+        }
+      }
+      progressEl.textContent = `完成：處理 ${done} / ${plan.ids.length}，寫入 ${written}，失敗 ${failed}`;
+      log("══ 結束 ══");
+      alignPlan = null;
+      document.getElementById("alignActions").style.display = "none";
+      alignStartBtn.disabled = false; alignStartBtn.textContent = "📅 確認執行對齊";
     });
   }
 

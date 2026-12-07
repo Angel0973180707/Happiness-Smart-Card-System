@@ -604,6 +604,7 @@ const ACTIONS = [
   "adminGetCardsByReferrer",
   "adminBatchUpdateCards",
   "adminBatchRenewCards",
+  "adminBatchAlignExpiry",
   "adminGetCardCtas",
   "adminSetCardCtas",
   "adminBatchBankMatch",
@@ -740,6 +741,7 @@ const ADMIN_PROTECTED_ACTIONS = [
   "adminGetCardsByReferrer",
   "adminBatchUpdateCards",
   "adminBatchRenewCards",
+  "adminBatchAlignExpiry",
   "adminGetCardCtas",
   "adminSetCardCtas",
   "adminBatchBankMatch",
@@ -8856,7 +8858,8 @@ function escapeHtmlForEmail_(s) {
 var CRITICAL_ACTIONS_ = [
   "confirmPayment", "adminDirectConfirmPayment", "adminConfirmBankImport",
   "updateCardByToken", "createCard", "createLead",
-  "confirmUpdateFeePaid", "adminBatchDirectConfirmPayment", "adminBatchRenewCards"
+  "confirmUpdateFeePaid", "adminBatchDirectConfirmPayment", "adminBatchRenewCards",
+  "adminBatchAlignExpiry"
 ];
 
 // 白名單關鍵字：符合其中之一，且不是發生在高風險 action、也不是原生執行期錯誤，
@@ -17120,7 +17123,7 @@ function assignPaymentToCard_(req) {
 // 原檔:
 //   const HSC_VERSION = "v7.12.2-payment-type-routing";
 // 改為:
-const HSC_VERSION = "v511";
+const HSC_VERSION = "v512";
 
 /* ============================================================
  * ======= [ADD] LIFF URL 轉換工具(v7.15 LINE 整合)==========
@@ -19832,6 +19835,7 @@ case "adminDirectConfirmPayment": result = adminDirectConfirmPayment_(req);break
   case "adminGetCardsByReferrer": result = adminGetCardsByReferrer_(req); break;
   case "adminBatchUpdateCards":   result = adminBatchUpdateCards_(req);   break;
   case "adminBatchRenewCards":    result = adminBatchRenewCards_(req);    break;
+  case "adminBatchAlignExpiry":   result = adminBatchAlignExpiry_(req);   break;
 
   case "adminGetCardCtas": result = adminGetCardCtas_(req); break;
    case "getCardViewStats":     result = getCardViewStats_(req);     break;
