@@ -2111,13 +2111,14 @@ input:focus, textarea:focus, select:focus { outline: none; }
   };
   // Render cards list moved to admin.js (single source of truth)
 // Render delivery links
-  window.renderDeliveryLinks = function(cardId, referralLink, lineUserId, customerName) {
+  // v513 路線 2：editKey＝這張卡的專屬鑰匙（admin.js 傳入），有就放進交付卡／更新入口，沒有就維持舊格式
+  window.renderDeliveryLinks = function(cardId, referralLink, lineUserId, customerName, editKey) {
     const wrap = $('#deliveryLinksWrap');
     if (!wrap) return;
     const base = 'https://angel-namecard.letssyncus.com/';
     const cardUrl     = `${base}index.html?id=${encodeURIComponent(cardId)}&view=1`;
-    const posterUrl   = `${base}poster.html?id=${encodeURIComponent(cardId)}`;
-    const updateUrl   = `${base}form.html?mode=update&card_id=${encodeURIComponent(cardId)}&update_token=${encodeURIComponent(cardId)}`;
+    const posterUrl   = `${base}poster.html?id=${encodeURIComponent(cardId)}${editKey ? `&key=${encodeURIComponent(editKey)}` : ''}`;
+    const updateUrl   = `${base}form.html?mode=update&card_id=${encodeURIComponent(cardId)}&update_token=${encodeURIComponent(editKey || cardId)}`;
     const renewUrl    = `${base}form.html?mode=renew&card_id=${encodeURIComponent(cardId)}&renew_token=${encodeURIComponent(cardId)}`;
     const refUrl      = referralLink || cardUrl;
     const lineChatUrl = lineUserId ? `https://chat.line.biz/U889bf67e0e0f170b68e21d171933d241/chat/${lineUserId}` : '⚠️ 客戶尚未綁定 LINE';

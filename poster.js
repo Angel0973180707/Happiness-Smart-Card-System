@@ -36,6 +36,8 @@
 
   const qs      = new URLSearchParams(location.search);
   const id      = (qs.get("id")     || "").trim();
+  // v513 路線 2：新交付卡連結帶 &key=專屬鑰匙，「修改名片」用它開門（舊連結沒有 key 照舊用卡號）
+  const editKey = (qs.get("key")    || "").trim();
   const gas     = (qs.get("gas")    || DEFAULT_GAS).trim();
   const baseUrl = normalizeBase(qs.get("base") || DEFAULT_BASE);
   const lineOA  = (qs.get("lineoa") || DEFAULT_LINE_OA).trim();
@@ -344,12 +346,12 @@
 
   /**
    * buildUpdateFormUrl：自動組帶 mode=update 參數的表單 URL
-   * 後端若有 update_token 就帶入，否則以 card_id 代替
+   * 優先用交付卡網址上的 key（v513 路線 2），其次後端的 update_token，最後才以 card_id 代替
    */
 function buildUpdateFormUrl(item) {
     // ★ 卡號一律轉大寫，跟後端 updateCardByToken_ 的比對標準一致，避免大小寫不一致查不到卡
     const cardId = (txt(item?.id) || id).toUpperCase();
-    const token  = txt(item?.update_token) || cardId;
+    const token  = editKey || txt(item?.update_token) || cardId;
     const url = new URL("form.html", DEFAULT_BASE);
     url.searchParams.set("mode", "update");
     url.searchParams.set("card_id", cardId);

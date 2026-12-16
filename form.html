@@ -2011,11 +2011,24 @@
         "<div id='bind-status' style='font-size:14px;color:#888;font-weight:700;'>處理中…</div>";
       if (shell) shell.prepend(bindBox);
 
+      // v513（B-2）：改綁一定要帶後台「綁定連結」裡的一次性驗證碼（token），只有卡號會被後端拒絕
+      var bindToken = (new URLSearchParams(location.search)).get("token") || "";
+      if (!bindToken) {
+        var noTokenEl = document.getElementById("bind-status");
+        if (noTokenEl) {
+          noTokenEl.innerHTML = "⚠️ <strong style='color:#d34e69;'>這個綁定連結已不能使用</strong><br><br>" +
+            "為了保護你的名片,綁定 LINE 需要客服提供的專屬綁定連結。<br>請聯絡客服索取新的綁定連結。";
+          noTokenEl.style.color = "#a83d3d";
+        }
+        return;
+      }
+
       // 呼叫 GAS API
       var GAS_URL = "https://angel-namecard.letssyncus.com/gas-proxy/exec";
       var payload = {
         action: "rebindLineUserId",
         card_id: cardId,
+        token: bindToken,
         line_user_id: uid,
         line_display_name: name || ""
       };
@@ -2039,7 +2052,12 @@
           statusEl.style.fontSize = "15px";
         } else {
           var errMsg = (data && (data.error || data.message)) || "未知錯誤";
-          statusEl.innerHTML = "❌ <strong style='color:#d34e69;'>綁定失敗</strong><br><br>錯誤訊息:" + errMsg;
+          // v513：驗證碼相關錯誤翻成白話
+          if (/expired/i.test(errMsg)) errMsg = "綁定連結已超過 24 小時失效,請聯絡客服索取新的綁定連結。";
+          else if (/not_found_or_used/i.test(errMsg)) errMsg = "這個綁定連結已經用過或無效,請聯絡客服索取新的綁定連結。";
+          else if (/card_id_mismatch/i.test(errMsg)) errMsg = "綁定連結和卡號對不上,請聯絡客服確認。";
+          else if (/BIND_TOKEN_REQUIRED/i.test(errMsg)) errMsg = "綁定 LINE 需要客服提供的專屬綁定連結,請聯絡客服。";
+          statusEl.innerHTML = "❌ <strong style='color:#d34e69;'>綁定失敗</strong><br><br>" + errMsg;
           statusEl.style.color = "#a83d3d";
         }
       })

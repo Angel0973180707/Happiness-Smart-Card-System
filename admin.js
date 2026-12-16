@@ -250,7 +250,7 @@
     const name        = textOf(card.name || card.owner_name) || '您';
     const cardId      = textOf(card.id || card.card_id);
     const cardUrl     = `${CONFIG.HUB_URL}index.html?id=${encodeURIComponent(cardId)}&view=1`;
-    const deliveryUrl = `${CONFIG.HUB_URL}poster.html?id=${encodeURIComponent(cardId)}`;
+    const deliveryUrl = buildDeliveryLink(cardId, strongEditKey(card));
     const hubUrl      = CONFIG.HUB_URL;
     const expiresAt   = card.expires_at || '—';
     return `✅ 付款確認完成,感謝 ${name} 的信任 ❤️\n\n服務使用期限:${expiresAt} 到期\n\n━━━━━━━━━━━━━━━━━\n🔐【您的專屬交付卡】\n${deliveryUrl}\n\n⚠️ 這是個人管理入口,請勿轉傳\n建議加到手機桌面,隨時使用 📱\n\n打開可以:\n✏️ 更新名片 / 🔄 辦理續約 / 📊 查推薦點數\n━━━━━━━━━━━━━━━━━\n\n💡 想讓朋友認識您?請用下面三種 👇\n\n📇 我的智慧名片(主要分享連結)\n${cardUrl}\n→ 放 LINE 簡介、IG、簽名檔、群組\n\n🖼️ 名片海報\n打開交付卡 → 點「下載海報」→ 存圖分享\n\n🏛️ 智慧名片館(推薦服務用)\n${hubUrl}\n\n━━━━━━━━━━━━━━━━━\n有問題隨時聯繫:${CONFIG.CONTACT_LINE}\n感謝您使用 HSC 智慧名片服務!`;
@@ -338,7 +338,13 @@ function buildInviteReplyText(request) {
 
   // ── LINK BUILDERS ──
   function buildPreviewLink(cardId) { return `${CONFIG.HUB_URL}index.html?id=${encodeURIComponent(cardId)}&view=1`; }
-  function buildDeliveryLink(cardId) { return `${CONFIG.HUB_URL}poster.html?id=${encodeURIComponent(cardId)}`; }
+  // v513 路線 2：交付卡連結帶專屬鑰匙（鑰匙沒有或等於卡號就維持舊格式）
+  function strongEditKey(card) {
+    const id = textOf(card?.id || card?.card_id).toUpperCase();
+    const key = textOf(card?.update_token);
+    return key && key.toUpperCase() !== id ? key : '';
+  }
+  function buildDeliveryLink(cardId, key) { return `${CONFIG.HUB_URL}poster.html?id=${encodeURIComponent(cardId)}${key ? `&key=${encodeURIComponent(key)}` : ''}`; }
   function buildCardUrlForToolbox(cardId) { return `${CONFIG.HUB_URL}index.html?id=${encodeURIComponent(cardId)}`; }
   function buildUpdateLink(cardId) { return `${CONFIG.HUB_URL}update.html?id=${encodeURIComponent(cardId)}`; }
   function buildRenewalLink(cardId) { return `${CONFIG.HUB_URL}renew.html?id=${encodeURIComponent(cardId)}`; }
@@ -482,6 +488,11 @@ function buildInviteReplyText(request) {
         <button class="btn btn-soft btn-sm" id="btnOpenPreview" data-cid="${escapeHtml(id)}">預覽</button>
         <button class="btn btn-warn btn-sm" id="btnGrantUnlimitedUpdate" data-cid="${escapeHtml(id)}">🔄 補開無限更新</button>
         ${renderCardStatusToggleBtn(card, id)}
+      </div>
+      <div class="action-strip">
+        <button class="btn btn-primary btn-sm" id="btnAdminEditCard" data-cid="${escapeHtml(id)}">✏️ 幫客戶改名片</button>
+        <button class="btn btn-soft btn-sm" id="btnCopyEditLink" data-cid="${escapeHtml(id)}">🔑 複製私人修改連結</button>
+        <button class="btn btn-warn btn-sm" id="btnRegenEditKey" data-cid="${escapeHtml(id)}">🔄 換發新鑰匙</button>
       </div>`;
     wrap.querySelector('#btnGoDeliveryFromDetail')?.addEventListener('click', e => {
       const cid = e.currentTarget.dataset.cid;
@@ -509,6 +520,37 @@ function buildInviteReplyText(request) {
         e.currentTarget.disabled = false;
         e.currentTarget.textContent = '🔄 補開無限更新';
       }
+    });
+    // ── B-1 後台鑰匙工具（v513）──
+    // ✏️ 幫客戶改名片：先同步開空白分頁（避免拿到連結後才開被瀏覽器擋彈窗），再導到修改表單
+    wrap.querySelector('#btnAdminEditCard')?.addEventListener('click', async e => {
+      const cid = e.currentTarget.dataset.cid;
+      const win = window.open('about:blank', '_blank');
+      try {
+        // admin_edit：後台幫改，目前不扣客人免費次數（開關在 GAS ADMIN_EDIT_SKIPS_UPDATE_QUOTA_）
+        const res = await apiPost('adminGetCardEditLink', { card_id: cid, admin_edit: true });
+        if (win) win.location.href = res.url;
+        else window.location.href = res.url;
+      } catch (err) {
+        if (win) win.close();
+      }
+    });
+    // 🔑 複製私人修改連結：傳給客人本人或負責人，拿到的人就能改這張名片
+    wrap.querySelector('#btnCopyEditLink')?.addEventListener('click', async e => {
+      const cid = e.currentTarget.dataset.cid;
+      try {
+        const res = await apiPost('adminGetCardEditLink', { card_id: cid });
+        copyText(res.url, `✅ 已複製 ${cid} 的私人修改連結，拿到連結的人就能修改這張名片`);
+      } catch (err) { /* _apiCall 已顯示錯誤 */ }
+    });
+    // 🔄 換發新鑰匙：換主人或連結外流時用，之前發出去的私人修改連結立刻失效
+    wrap.querySelector('#btnRegenEditKey')?.addEventListener('click', async e => {
+      const cid = e.currentTarget.dataset.cid;
+      if (!confirm(`確定要換發 ${cid} 的新鑰匙？\n\n之前發出去的「私人修改連結」會立刻失效，要把新連結重新傳給該拿的人。\n（交付卡上的修改按鈕暫時不受影響）`)) return;
+      try {
+        const res = await apiPost('adminGetCardEditLink', { card_id: cid, regenerate: true });
+        copyText(res.url, `✅ 已換發 ${cid} 新鑰匙，新的私人修改連結已複製`);
+      } catch (err) { /* _apiCall 已顯示錯誤 */ }
     });
     wrap.querySelector('#btnToggleCardStatus')?.addEventListener('click', async e => {
       const btn = e.currentTarget;
@@ -752,11 +794,19 @@ function syncDeliveryControlPanel(card) {
       summaryEl.querySelector('#btnDeliveryPayReminder')?.addEventListener('click', () => copyText(buildPaymentReminderNotice(card), '✅ 已複製催繳文案'));
       summaryEl.querySelector('#btnDeliveryPayConfirmed')?.addEventListener('click', () => copyText(buildPaymentConfirmedNotice(card, card.amount || card.plan_price), '✅ 已複製付款確認文案'));
       summaryEl.querySelector('#btnDeliveryNotice')?.addEventListener('click', () => copyText(buildDeliveryNotice(card), '✅ 已複製完整交付文案'));
-      summaryEl.querySelector('#btnCopyDeliveryUrl')?.addEventListener('click', () => copyText(`${CONFIG.HUB_URL}poster.html?id=${encodeURIComponent(id)}`, '🔐 已複製交付卡連結(請勿外傳)'));
+      summaryEl.querySelector('#btnCopyDeliveryUrl')?.addEventListener('click', () => copyText(buildDeliveryLink(id, strongEditKey(card)), '🔐 已複製交付卡連結(請勿外傳，拿到的人可以修改名片)'));
       summaryEl.querySelector('#btnCopyCardPublicUrl')?.addEventListener('click', () => copyText(buildPreviewLink(id), '📇 已複製智慧名片連結(可分享)'));
     }
 
-    if (typeof window.renderDeliveryLinks === 'function') window.renderDeliveryLinks(id, meta.referral_link, card.line_user_id);
+    if (typeof window.renderDeliveryLinks === 'function') window.renderDeliveryLinks(id, meta.referral_link, card.line_user_id, undefined, strongEditKey(card));
+    // 已付款但還沒有專屬鑰匙（舊卡）→ 背景補發一把，拿到後重畫，連結就會帶鑰匙（每張卡只會補一次）
+    if (!unpaid && !strongEditKey(card) && !card.__editKeyRequested) {
+      card.__editKeyRequested = true;
+      apiPost('adminGetCardEditLink', { card_id: id }).then(res => {
+        const key = res?.url ? new URL(res.url).searchParams.get('update_token') : '';
+        if (key) { card.update_token = key; syncDeliveryControlPanel(card); }
+      }).catch(() => {});
+    }
     if (typeof window.renderDeliveryCopyTexts === 'function') {
       const texts = [
         { label: 'Trial 分享文案', value: `🎉 體驗 HSC 智慧名片！點擊連結搶先試用：${buildPreviewLink(id)}` },
@@ -3542,7 +3592,7 @@ function bindInit() {
           c.title || "",
           c.company || "",
           `${BASE}/index.html?id=${c.id||c.card_id}&view=1`,
-          `${BASE}/poster.html?id=${c.id||c.card_id}`,
+          `${BASE}/poster.html?id=${c.id||c.card_id}${strongEditKey(c) ? `&key=${encodeURIComponent(strongEditKey(c))}` : ''}`,
           c.expires_at || "",
         ])
       );

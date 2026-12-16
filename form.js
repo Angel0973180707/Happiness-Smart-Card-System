@@ -627,6 +627,8 @@ function calcQuantityAddon(qty, config) {
     state.modeContext.inviteCode  = String(state.query.invite_code || state.query.invite || "").trim();
     state.modeContext.updateToken = String(state.query.update_token || "").trim();
     state.modeContext.renewToken  = String(state.query.renew_token  || "").trim();
+    // v513：後台「✏️ 幫客戶改名片」帶的通行證（伺服器驗證，客人自己加參數無效）
+    state.modeContext.adminEditPass = String(state.query.admin_edit || "").trim();
 
     if (state.mode === "update" && !state.modeContext.updateToken && state.modeContext.cardId)
       state.modeContext.updateToken = state.modeContext.cardId;
@@ -754,8 +756,8 @@ function calcQuantityAddon(qty, config) {
     }
     try {
       const [cardRes, eligRes] = await Promise.all([
-        postToGas({ action: CONFIG.UPDATE_LOAD_ACTION, card_id: cardId, update_token: token }),
-        postToGas({ action: CONFIG.UPDATE_ELIGIBILITY_ACTION, card_id: cardId })
+        postToGas({ action: CONFIG.UPDATE_LOAD_ACTION, card_id: cardId, update_token: token, admin_edit: state.modeContext.adminEditPass }),
+        postToGas({ action: CONFIG.UPDATE_ELIGIBILITY_ACTION, card_id: cardId, admin_edit: state.modeContext.adminEditPass })
       ]);
       if (!cardRes.ok) throw new Error(cardRes.error || "取得資料失敗");
       state.runtime.updateCard = cardRes.card || cardRes.data || cardRes;
@@ -2204,7 +2206,7 @@ async function requestRenewQuote() {
       await waitAllUploads();
       setProgressStep(3, "送出更新資料…");
       const updatePayload = buildUpdatePayload();
-      const updateRes = await postToGas({ action: CONFIG.UPDATE_SUBMIT_ACTION, card_id: cardId, update_token: token, ...updatePayload });
+      const updateRes = await postToGas({ action: CONFIG.UPDATE_SUBMIT_ACTION, card_id: cardId, update_token: token, ...updatePayload, admin_edit: state.modeContext.adminEditPass });
       if (!updateRes.ok) throw new Error(updateRes.error || "更新失敗");
       clearCardLocalCache_(cardId); // ★ 更新成功，立刻清掉本機快取，避免名片頁看到舊資料
       const result = {
@@ -2638,7 +2640,9 @@ const pointsToApply = (useChecked && pointsBalance >= originalAmount && original
     const card = state.runtime.updateCard;
     const expiresAt = card?.expires_at || card?.expiry_date;
     const expired = expiresAt ? new Date(expiresAt) < new Date() : false;
-    const freeRemaining = Number(eligData?.free_update_remaining ?? 0);
+    // v513 修正：後端欄位名稱是 remaining_free_updates，原本只讀 free_update_remaining（永遠讀到 0），
+    // 害還有免費次數的客人被告知「次數已用完，需付費」。兩種名稱都讀。
+    const freeRemaining = Number(eligData?.free_update_remaining ?? eligData?.remaining_free_updates ?? 0);
    const isUnlimited = !!eligData?.update_unlimited_enabled 
                  || eligData?.update_mode === "unlimited"
                  || !!eligData?.has_unlimited_update 
@@ -2648,6 +2652,9 @@ const pointsToApply = (useChecked && pointsBalance >= originalAmount && original
     let updateMode = "quota";
     if (expired) {
       updateMode = "expired"; reasonText = "卡片已到期,請先續約後再更新。";
+    } else if (eligData?.admin_edit) {
+      updateMode = "unlimited"; canSubmitDirectly = true;
+      reasonText = "後台幫客戶修改,不扣客人的免費更新次數,可直接更新。";
     } else if (isUnlimited) {
       updateMode = "unlimited"; canSubmitDirectly = true;
       reasonText = "不限次數更新資格有效,可直接更新。";

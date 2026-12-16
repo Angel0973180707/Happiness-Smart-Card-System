@@ -615,6 +615,7 @@ const ACTIONS = [
   "adminGetBatchMaster",
   "adminDeleteBatchMaster",
   "adminGrantUnlimitedUpdate",
+  "adminGetCardEditLink",
   "adminMarkBackupDone",
   "adminRepairCardLimits",
   "adminPreviewTestMarker",
@@ -752,6 +753,7 @@ const ADMIN_PROTECTED_ACTIONS = [
   "adminGetBatchMaster",
   "adminDeleteBatchMaster",
   "adminGrantUnlimitedUpdate",
+  "adminGetCardEditLink",
   "adminMarkBackupDone",
   "adminRepairCardLimits",
   "adminPreviewTestMarker",
@@ -2649,6 +2651,19 @@ function markCardDelivered_(req) {
   };
 }
 
+// v513：公開 getCard 不回傳的私人欄位（後台帶 admin_key 時照常回傳）
+var GETCARD_PRIVATE_FIELDS_ = ["update_token", "token", "line_user_id", "line_display_name"];
+
+// v513：不丟錯的 admin_key 檢查，給「公開／後台共用」的 action 判斷要不要回私人欄位
+function isAdminKeyValid_(req) {
+  try {
+    requireAdminKey_(req || {});
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function getCard_(req) {
   req = req || {};
   var targetCardId = getTargetCardId_(req);
@@ -2699,6 +2714,14 @@ function getCard_(req) {
   var trackingContext = buildTrackingContextForCard_(displayCard, req);
   displayCard = applyTrackedCtaLinksToCard_(displayCard, trackingContext);
   var trackingResult = tryTrackCardView_(displayCard, req, trackingContext);
+
+  // ★ v513 安全止血：getCard 是公開 action（名片頁 app.js、海報頁 poster.js 都在用），
+  // 只要知道卡號就能讀整列 card_db。修改名片用的 update_token、LINE 身分等私人欄位
+  // 只回給帶正確 admin_key 的後台；其他人拿到的版本拿掉這幾欄。
+  // 前台都沒用這幾欄顯示；poster.js 沒拿到 update_token 時本來就會改用卡號，修改功能不受影響。
+  if (!isAdminKeyValid_(req)) {
+    GETCARD_PRIVATE_FIELDS_.forEach(function(field) { delete displayCard[field]; });
+  }
 
    return {
     ok: true,
@@ -2909,6 +2932,7 @@ function getCardForUpdate_(req) {
 
   if (!card) throw new Error("Card not found for update token");
   var eligibility = evaluateUpdateEligibilityForCard_(card);
+  if (isAdminEditPassValid_(req, card.id)) eligibility = applyAdminEditEligibility_(eligibility);
 
   var normalizedTheme = normalizeCardThemeFieldsForDisplay_(card);
   var displayCard = shallowClone_(card);
@@ -2963,6 +2987,7 @@ function getCardForUpdate_(req) {
 function getUpdateEligibility_(req) {
   var card = requireCardByIdOrToken_(req);
   var eligibility = evaluateUpdateEligibilityForCard_(card);
+  if (isAdminEditPassValid_(req, card.id)) eligibility = applyAdminEditEligibility_(eligibility);
   return {
     ok: true,
     version: HSC_VERSION,
@@ -3071,6 +3096,12 @@ function createUpdateFeePayment_(req) {
       if (!card) throw new Error("Card not found for update token");
 
       eligibility = evaluateUpdateEligibilityForCard_(card);
+      if (isAdminEditPassValid_(req, card.id)) {
+        // 後台「幫客戶改名片」：不擋付費、不扣客人免費次數（修改記錄標成 admin_edit）
+        eligibility = applyAdminEditEligibility_(eligibility);
+        req.update_type = "admin_edit";
+        req.updated_by = "admin";
+      }
       if (eligibility.charge_required && !eligibility.paid_ready) {
         throw new Error("Update fee payment required before update");
       }
@@ -3097,7 +3128,12 @@ function createUpdateFeePayment_(req) {
       updatedCard.updated_at = toIso_(now);
       updatedCard.process_status = sanitizeText_(updatedCard.process_status) || "ready";
       if (!sanitizeText_(updatedCard.update_token)) {
-        updatedCard.update_token = token;
+        // v513（B-1）：原本把傳進來的 token 存成鑰匙；走卡號後門時 token 就是卡號，
+        // 等於把「卡號」存成正式鑰匙。改成配一把猜不到的新鑰匙（後台可再查看／換發）。
+        // 客人原本用卡號的交付卡修改按鈕在 B-4 關後門前照常可用，不受影響。
+        updatedCard.update_token = (token.toUpperCase() === sanitizeText_(card.id).toUpperCase())
+          ? generateUpdateToken_()
+          : token;
       }
       if (!sanitizeText_(updatedCard.update_token_created_at)) {
         updatedCard.update_token_created_at = sanitizeText_(card.update_token_created_at) || toIso_(now);
@@ -3547,7 +3583,8 @@ if (eventType === "renewal" && cardResult.card) {
         try {
          var BASE = CONFIG.BASE_URL;
           var cardUrl     = BASE + "index.html?id=" + encodeURIComponent(targetId) + "&view=1";
-          var deliveryUrl = BASE + "poster.html?id=" + encodeURIComponent(targetId);
+          // 路線 2（v513）：交付卡帶專屬鑰匙；發鑰匙失敗就退回舊連結，不影響交付
+          var deliveryUrl = buildDeliveryUrlWithKey_(targetId, ensureStrongEditKey_(targetId, "首次開通"));
          var hubUrl = BASE + "?ref=" + encodeURIComponent(targetId);
           var customerName = sanitizeText_(cardForNotify.name) || "您";
           var expiresAt    = sanitizeText_(cardForNotify.expires_at) || "—";
@@ -3680,7 +3717,8 @@ if (eventType === "renewal" && cardResult.card) {
         var renewNewExpires = sanitizeText_(cardForRenew.expires_at) || "—";
         var renewAmount     = sanitizeText_(finalPayment.amount) || "—";
        var renewBASE = CONFIG.BASE_URL;
-        var renewDeliveryUrl = renewBASE + "poster.html?id=" + encodeURIComponent(renewTargetId);
+        // 路線 2（v513）：續約時推的新交付卡也帶鑰匙，舊客人續約後自然換成新連結
+        var renewDeliveryUrl = buildDeliveryUrlWithKey_(renewTargetId, ensureStrongEditKey_(renewTargetId, "續約"));
         var renewCardUrl     = renewBASE + "index.html?id=" + encodeURIComponent(renewTargetId) + "&view=1";
 
         // ── 1. 推客戶(續約成功通知) ──
@@ -3777,7 +3815,7 @@ if (eventType === "renewal" && cardResult.card) {
     renewal: cardResult.renewal || null,
     agent_updates: cardResult.agent_updates || [],
     commission_result: commissionResult,
-    paid_notice: cardResult.card ? buildPaidNoticePayload_(cardResult.card, finalPayment) : null
+    paid_notice: cardResult.card ? buildPaidNoticePayload_(cardResult.card, finalPayment, true) : null
   };
 }
 // ═══════════════════════════════════════════════════════
@@ -6278,8 +6316,8 @@ function confirmOfflinePayment_(req) {
     payment: result.payment,
     card: card,
     commission_result: result.commission_result,
-    paid_notice: buildPaidNoticePayload_(card, result.payment),
-    delivery_notice: buildDeliveryNoticePayload_(card)
+    paid_notice: buildPaidNoticePayload_(card, result.payment, true),
+    delivery_notice: buildDeliveryNoticePayload_(card, true)
   };
 }
 
@@ -6287,17 +6325,20 @@ function confirmOfflinePayment_(req) {
  * 付款通知文案
  ***********************/
 
-function buildCardAccessUrls_(card) {
+// v513：withKey=true（後台或系統內部）才把鑰匙放進交付卡／更新連結。
+// 原本不分對象一律帶 update_token，而 buildDeliveryNoticeText 是公開 action，等於用卡號就能拿到鑰匙。
+function buildCardAccessUrls_(card, withKey) {
   card = card || {};
   var cardId = sanitizeText_(card.id
  || card.card_id);
   var base = normalizeBaseUrl_(CONFIG.BASE_URL);
+  var key = (withKey && isStrongEditKey_(card.update_token, cardId)) ? sanitizeText_(card.update_token) : "";
   return {
     card_id: cardId,
     preview_url: base + "index.html?id=" + encodeURIComponent(cardId) + "&view=1",
-    delivery_url: base + "poster.html?id=" + encodeURIComponent(cardId),
-    update_url: sanitizeText_(card.update_token)
-      ? (base + "form.html?mode=update&token=" + encodeURIComponent(sanitizeText_(card.update_token)))
+    delivery_url: buildDeliveryUrlWithKey_(cardId, key),
+    update_url: key
+      ? (base + "form.html?mode=update&card_id=" + encodeURIComponent(cardId) + "&update_token=" + encodeURIComponent(key))
       : (base + "form.html?mode=update&card_id=" + encodeURIComponent(cardId)),
     renew_url: base + "form.html?mode=renew&card_id=" + encodeURIComponent(cardId),
     poster_hint: "交付卡內可查看名片、分享名片與下載海報"
@@ -6369,11 +6410,11 @@ function buildPaymentNoticePayload_(card, payment) {
  ***********************/
 function buildDeliveryNoticeText_(req) {
   var card = requireCardByIdOrToken_(req);
-  return buildDeliveryNoticePayload_(card);
+  return buildDeliveryNoticePayload_(card, isAdminKeyValid_(req));
 }
 
-function buildDeliveryNoticePayload_(card) {
-  var urls = buildCardAccessUrls_(card);
+function buildDeliveryNoticePayload_(card, withKey) {
+  var urls = buildCardAccessUrls_(card, withKey);
   var copyText = [
     "已確認收到您的款項，智慧名片正式開通完成。",
     "這是您的交付卡連結：",
@@ -6413,11 +6454,11 @@ function buildPaidNoticeText_(req) {
   var card = findRowByField_("card_db", "id", sanitizeText_(payment.card_id));
   if (!card) throw new Error("Card not found");
 
-  return buildPaidNoticePayload_(card, payment);
+  return buildPaidNoticePayload_(card, payment, isAdminKeyValid_(req));
 }
 
-function buildPaidNoticePayload_(card, payment) {
-  var urls = buildCardAccessUrls_(card);
+function buildPaidNoticePayload_(card, payment, withKey) {
+  var urls = buildCardAccessUrls_(card, withKey);
   var copyText = [
     "已確認收到您的款項，智慧名片正式開通完成。",
     "付款單編號：" + sanitizeText_(payment.payment_id),
@@ -15938,7 +15979,11 @@ function getCurrentYearUpdateCount_(cardId) {
   // v7.16.5:傳 cardId 給 getYearBucket_,得到卡片週期 bucket
   var bucket = getYearBucket_(cardId);
   var rows = getSheetRowsByName_("update_log_db").filter(function(row) {
-    return sanitizeText_(row.card_id) === cardId && sanitizeText_(row.year_bucket) === bucket;
+    return sanitizeText_(row.card_id) === cardId && sanitizeText_(row.year_bucket) === bucket &&
+      // v513：後台「幫客戶改名片」免扣次數時記成 admin_edit，不算客人的免費次數。
+      // 之後開關改成要扣（ADMIN_EDIT_SKIPS_UPDATE_QUOTA_=false），新的後台修改就不會記成 admin_edit，
+      // 會照常算次數；過去已經免扣的那幾筆維持免扣，不會回頭補扣。
+      sanitizeText_(row.update_type) !== "admin_edit";
   });
   return rows.length;
 }
@@ -17123,7 +17168,7 @@ function assignPaymentToCard_(req) {
 // 原檔:
 //   const HSC_VERSION = "v7.12.2-payment-type-routing";
 // 改為:
-const HSC_VERSION = "v512";
+const HSC_VERSION = "v513";
 
 /* ============================================================
  * ======= [ADD] LIFF URL 轉換工具(v7.15 LINE 整合)==========
@@ -18560,7 +18605,7 @@ function adminBuildBundleText_(req) {
   var isPaid = latestPayment && sanitizeText_(latestPayment.status).toLowerCase() === "paid";
 
   if (isPaid) {
-    var deliveryPayload = buildDeliveryNoticePayload_(card);
+    var deliveryPayload = buildDeliveryNoticePayload_(card, true);
     return {
       ok: true,
       version: HSC_VERSION,
@@ -18600,7 +18645,7 @@ function adminBuildBundleText_(req) {
   // 沒有付款紀錄但卡片存在（例如手動建的測試卡 / 客服直接開通）
   // → 回傳交付卡三鍵套（已付款邏輯）
   if (sanitizeText_(card.billing_status).toLowerCase() === "paid") {
-    var fallbackPayload = buildDeliveryNoticePayload_(card);
+    var fallbackPayload = buildDeliveryNoticePayload_(card, true);
     return {
       ok: true,
       version: HSC_VERSION,
@@ -19665,7 +19710,7 @@ function routeAction_(e, method) {
       case "getRequests": result = getRequests_(req); break;
       case "getRequestTrace": result = getRequestTrace_(req); break;
       case "assignInviteToRequest": result = assignInviteToRequest_(req); break;
-      case "rebindLineUserId": result = rebindLineUserId_(req); break;
+      case "rebindLineUserId": result = rebindLineUserIdGuarded_(req); break;
       case "createLead": result = createLead_(req); break;
       case "createCard": result = createCard_(req); break;
       case "markCardDelivered": result = markCardDelivered_(req); break;
@@ -19680,6 +19725,7 @@ function routeAction_(e, method) {
       case "getRenewalDetail": result = adminGetRenewalDetail_(req); break;
       case "adminGrantAddon": result = adminGrantAddon_(req); break;
       case "adminGrantUnlimitedUpdate": result = adminGrantUnlimitedUpdate_(req); break;
+      case "adminGetCardEditLink": result = adminGetCardEditLink_(req); break;
       case "adminMarkBackupDone": result = adminMarkBackupDone_(req); break;
       case "adminRepairCardLimits": result = adminRepairCardLimits_(req); break;
       case "adminPreviewTestMarker": result = adminPreviewTestMarker_(req); break;
@@ -20933,6 +20979,22 @@ function adminBuildBindUrl_(req) {
     instruction: "請將此 URL 傳給客戶,客戶在 LINE 內點即可綁定(連結 24 小時內有效)"
   };
 }
+
+// ★ v513（B-2）：公開的 rebindLineUserId 改成「一定要有後台發的綁定驗證碼」。
+// 原本只要知道卡號就能把任何一張卡改綁到自己的 LINE（之後還能用 LINE 身分改名片）。
+// - 帶正確 admin_key（後台）→ 照舊直接改綁
+// - 帶 token（後台「綁定連結」裡的一次性驗證碼，24 小時有效）→ 交給 bindCardLine_ 驗證後改綁、用完作廢
+// - 都沒有 → 拒絕，請客人向客服索取綁定連結
+// 內部流程（bindCardLine_ 等）仍直接呼叫 rebindLineUserId_，不受影響。
+function rebindLineUserIdGuarded_(req) {
+  req = req || {};
+  if (isAdminKeyValid_(req)) return rebindLineUserId_(req);
+  var token = sanitizeText_(req.token || req.bind_token);
+  if (!token) throw new Error("BIND_TOKEN_REQUIRED: 改綁 LINE 需要使用客服提供的綁定連結");
+  req.token = token;
+  return bindCardLine_(req);
+}
+
 function bindCardLine_(req) {
   req = req || {};
   
@@ -22393,6 +22455,159 @@ function adminGrantUnlimitedUpdate_(req) {
     update_unlimited_enabled: true,
     update_unlimited_expires_at: expiresAt
   };
+}
+
+// ─── B-1 後台鑰匙工具（v513）─────────────────────────────────────────
+// 給後台「✏️ 幫客戶改名片／🔑 複製私人修改連結／🔄 換發新鑰匙」用。
+// 回傳帶 update_token 的修改連結（格式同交付卡 poster.js 的修改按鈕，form.js 不用改）。
+// 這張卡沒有鑰匙、或鑰匙就是卡號（舊設計會把卡號存成鑰匙，等於沒鎖）時，自動換一把猜不到的新鑰匙。
+// regenerate=true 時強制換新（換主人用），舊的私人連結立即失效。
+// 注意：「填卡號就能改」的後門在 B-4 之前仍開著，所以換鑰匙不會影響現有交付卡的修改按鈕。
+// ★ 開關：後台「✏️ 幫客戶改名片」要不要扣客人的免費修改次數
+// 2026-12-16 Angel：目前先不扣（true）；之後正式對外再改成扣（改成 false 重新部署即可）。
+// 只影響後台按鈕開的修改；客人自己改、或用「🔑 私人修改連結」改，一律照原規則扣。
+var ADMIN_EDIT_SKIPS_UPDATE_QUOTA_ = true;
+var ADMIN_EDIT_PASS_TTL_SECONDS_ = 6 * 60 * 60; // 後台修改通行證 6 小時內有效
+
+// 後台通行證：只有按「✏️ 幫客戶改名片」才會發，存在伺服器快取，連結裡只有一串亂碼。
+// 客人拿到的私人連結沒有這個通行證，所以客人無法自己加參數來免扣次數。
+function issueAdminEditPass_(cardId) {
+  var pass = generateUpdateToken_();
+  CacheService.getScriptCache().put("hsc_admin_edit_" + pass, String(cardId).toUpperCase(), ADMIN_EDIT_PASS_TTL_SECONDS_);
+  return pass;
+}
+
+function isAdminEditPassValid_(req, cardId) {
+  if (!ADMIN_EDIT_SKIPS_UPDATE_QUOTA_) return false;
+  var pass = sanitizeText_(req && req.admin_edit);
+  if (!pass || !cardId) return false;
+  var cachedCardId = CacheService.getScriptCache().get("hsc_admin_edit_" + pass);
+  return !!cachedCardId && cachedCardId === String(cardId).toUpperCase();
+}
+
+function applyAdminEditEligibility_(eligibility) {
+  var e = shallowClone_(eligibility || {});
+  e.limit_enabled = false;
+  e.charge_required = false;
+  e.charge_amount = 0;
+  e.paid_ready = true;
+  e.update_mode = "unlimited";
+  e.update_unlimited_enabled = true;
+  e.admin_edit = true;
+  return e;
+}
+
+// ─── 路線 2（v513）：交付卡帶專屬鑰匙 ──────────────────────────────
+// 開通、續約時 LINE 推給客人的交付卡連結改成 poster.html?id=卡號&key=鑰匙，
+// 交付卡的「修改名片」按鈕就用這把鑰匙開門，不再靠「卡號當鑰匙」的後門。
+// 舊交付卡（沒有 key）維持原樣可用，直到 Angel 決定關後門（預計 2027-12-31 後評估）。
+
+// 鑰匙沒有或等於卡號（舊設計）→ 視為沒鎖
+function isStrongEditKey_(token, cardId) {
+  var t = sanitizeText_(token);
+  return !!t && t.toUpperCase() !== sanitizeText_(cardId).toUpperCase();
+}
+
+// 確保這張卡有一把猜不到的鑰匙，沒有就發一把並寫回 card_db；回傳鑰匙。
+// 呼叫端：confirmPayment_ 的交付推播（已在付款鎖內）。失敗時回傳 ""，讓呼叫端退回舊連結。
+function ensureStrongEditKey_(cardId, reason) {
+  try {
+    clearSheetRowCache_("card_db");
+    var card = findRowByField_("card_db", "id", sanitizeText_(cardId));
+    if (!card) return "";
+    if (isStrongEditKey_(card.update_token, card.id)) return sanitizeText_(card.update_token);
+    var nowText = nowIso_();
+    var updated = shallowClone_(card);
+    updated.update_token = generateUpdateToken_();
+    updated.update_token_created_at = nowText;
+    updated.update_token_expire = "";
+    updated.updated_at = nowText;
+    updateRowByName_("card_db", card.__rowNum, updated);
+    clearSheetRowCache_("card_db");
+    writeOpsLog_({
+      module: "card",
+      action: "edit_key_issued",
+      target_id: sanitizeText_(card.id),
+      operator: "system",
+      note: "交付卡自動發鑰匙（" + sanitizeText_(reason) + "）"
+    });
+    return updated.update_token;
+  } catch (err) {
+    Logger.log("ensureStrongEditKey_ failed: " + (err && err.message));
+    return "";
+  }
+}
+
+// 交付卡連結：有好鑰匙就帶上，沒有就維持舊格式
+function buildDeliveryUrlWithKey_(cardId, key) {
+  var url = normalizeBaseUrl_(CONFIG.BASE_URL) + "poster.html?id=" + encodeURIComponent(sanitizeText_(cardId));
+  if (isStrongEditKey_(key, cardId)) url += "&key=" + encodeURIComponent(sanitizeText_(key));
+  return url;
+}
+
+function adminGetCardEditLink_(req) {
+  requireAdminKey_(req);
+  var cardId = normalizeCardId_(req.card_id || req.cardId || "");
+  if (!cardId) throw new Error("card_id 為必填");
+  var regenerate = toBoolean_(req.regenerate);
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+  } catch (lockErr) {
+    throw new Error("系統忙碌，請稍後再試。");
+  }
+
+  try {
+    clearSheetRowCache_("card_db");
+    var card = findRowByField_("card_db", "id", cardId);
+    if (!card) throw new Error("找不到卡片：" + cardId);
+
+    var currentToken = sanitizeText_(card.update_token);
+    var isWeakToken = !currentToken || currentToken.toUpperCase() === cardId.toUpperCase();
+    var issued = false;
+    var token = currentToken;
+
+    if (regenerate || isWeakToken) {
+      var nowText = nowIso_();
+      var updated = shallowClone_(card);
+      token = generateUpdateToken_();
+      updated.update_token = token;
+      updated.update_token_created_at = nowText;
+      updated.update_token_expire = "";
+      updated.updated_at = nowText;
+      updateRowByName_("card_db", card.__rowNum, updated);
+      clearSheetRowCache_("card_db");
+      issued = true;
+
+      writeOpsLog_({
+        module: "card",
+        action: regenerate ? "edit_key_regenerated" : "edit_key_issued",
+        target_id: cardId,
+        operator: sanitizeText_(req.operated_by || req.operator || "admin"),
+        note: regenerate ? "後台換發新鑰匙，舊私人修改連結已失效" : "後台首次發鑰匙（原本沒有或等於卡號）"
+      });
+    }
+
+    var url = normalizeBaseUrl_(CONFIG.BASE_URL) + "form.html?mode=update" +
+      "&card_id=" + encodeURIComponent(cardId) +
+      "&update_token=" + encodeURIComponent(token);
+    // ✏️ 幫客戶改名片（admin_edit=true）才加後台通行證；🔑 給客人的私人連結不加
+    var adminEdit = toBoolean_(req.admin_edit) && ADMIN_EDIT_SKIPS_UPDATE_QUOTA_;
+    if (adminEdit) url += "&admin_edit=" + encodeURIComponent(issueAdminEditPass_(cardId));
+
+    return {
+      ok: true,
+      version: HSC_VERSION,
+      action: "adminGetCardEditLink",
+      card_id: cardId,
+      url: url,
+      issued: issued,
+      regenerated: issued && regenerate
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (_) {}
+  }
 }
 
 // ─── 修復所有卡片的 cta_limit / photo_limit（v461）───────────────────
