@@ -323,14 +323,15 @@ function buildInviteReplyText(request) {
     "adminNormalizeAgentTypeAndTier","adminRepairAgentTypeEnum","adminNormalizeAgentMemberTier",
     "adminRepairMissingAgents","adminAdjustPoints","adminAdjustCommission",
     "adminSaveAnnouncement","adminToggleAnnouncement","adminUpdateAgentType",
-    "assignInviteToRequest"
+    "assignInviteToRequest","adminCancelRequest"
   ]);
   async function api(action, params = {}) { return WRITE_ACTIONS.has(action) ? apiPost(action, params) : apiGet(action, params); }
 
   // ── REQUEST API ──
   async function getRequests() { return apiGet("getRequests"); }
-  async function assignInviteToRequest(requestId, inviteCode = null) {
+  async function assignInviteToRequest(requestId, inviteCode = null, companyHandled = false) {
     const payload = { request_id: requestId };
+    if (companyHandled) payload.company_handled = true;
     if (inviteCode) payload.invite_code = inviteCode;
     return apiPost("assignInviteToRequest", payload);
   }
@@ -403,6 +404,16 @@ function buildInviteReplyText(request) {
     const r = state.requests.find(x => x.request_id === requestId);
     if (!r || !r.assigned_invite_code) return toast("尚未派發");
     copyText(buildInviteReplyText(r), "已複製客服文案");
+  };
+  window.cancelRequestById = async function(requestId) {
+    if (!confirm(`確定取消申請單 ${requestId}？\n取消後不能再派碼（資料會保留）。`)) return;
+    try {
+      await apiPost("adminCancelRequest", { request_id: requestId });
+      const r = state.requests.find(x => x.request_id === requestId);
+      if (r) r.status = "cancelled";
+      renderRequests();
+      toast("✅ 已取消申請單");
+    } catch (_err) { /* apiPost 已顯示錯誤 */ }
   };
   window.reassignInvite = async function(requestId) {
     if (!confirm("重新派發會產生新邀請碼，舊碼將失效，確定？")) return;
@@ -1771,7 +1782,9 @@ syncDeliveryControlPanel(card);
     const btn = $("#btnAssignInviteToRequest");
     setBtnLoading(btn, true);
     try {
-      const result = await assignInviteToRequest(requestId, null);
+      const companyBox = $("#assignCompanyHandled");
+      const result = await assignInviteToRequest(requestId, null, !!companyBox?.checked);
+      if (companyBox) companyBox.checked = false;
       const immediateRequest = result?.request || result?.data?.request || null;
       if (immediateRequest) {
         const full = { ...immediateRequest, form_url: result?.form_url || immediateRequest.form_url || "" };

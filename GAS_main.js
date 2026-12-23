@@ -440,6 +440,7 @@ const ACTIONS = [
   "submitPaymentCheck",
   "getRequests",
   "assignInviteToRequest",
+  "adminCancelRequest",
   "rebindLineUserId", 
   "createLead",
   "createCard",
@@ -647,6 +648,7 @@ const ADMIN_PROTECTED_ACTIONS = [
   "installSystemTriggers",
   "createInviteCode",
   "assignInviteToRequest",
+  "adminCancelRequest",
   "getPaymentDetail",
   "adminGetPaymentList",
   "adminGetCommissionList",
@@ -4270,6 +4272,15 @@ function checkIsSelfConsumption_(payment, beneficiaryAgentId) {
   return checkId === consumerId;
 }
 
+// v514 公司代辦卡（推薦人＝TW0001 公司根代理，例如港都記者由公司代申請）：不計算任何分潤。
+// 一般申請的 ref 若是 TW0001 會被 resolveValidatedRequestRef_ 清空，所以只有後台指定才會是 TW0001。
+function isCompanyHandledCard_(cardId) {
+  var id = sanitizeText_(cardId);
+  if (!id) return false;
+  var card = findRowByField_("card_db", "id", id);
+  return !!card && SYSTEM_PROTECTED_UPGRADE_IDS.indexOf(sanitizeText_(card.referrer).toUpperCase()) !== -1;
+}
+
 function processCommission_(req) {
   var now = new Date();
   var paymentId = sanitizeText_(req.payment_id || req.paymentId);
@@ -4285,6 +4296,17 @@ function processCommission_(req) {
     return sanitizeText_(r.is_reversal).toUpperCase() !== "TRUE";
   });
   if (existing.length) throw new Error("Commission already exists for this payment");
+
+  if (isCompanyHandledCard_(payment.card_id)) {
+    return {
+      ok: true,
+      version: HSC_VERSION,
+      action: "processCommission",
+      commissions: [],
+      payment: updatePaymentCommissionStatus_(paymentId, "skipped", "", "commission_skipped_company_handled"),
+      message: "Skipped: company handled card (referrer TW0001)"
+    };
+  }
 
   var items = splitPaymentCommissionItems_(payment);
   if (!items.length) {
@@ -17168,7 +17190,7 @@ function assignPaymentToCard_(req) {
 // 原檔:
 //   const HSC_VERSION = "v7.12.2-payment-type-routing";
 // 改為:
-const HSC_VERSION = "v513";
+const HSC_VERSION = "v514";
 
 /* ============================================================
  * ======= [ADD] LIFF URL 轉換工具(v7.15 LINE 整合)==========
@@ -19710,6 +19732,7 @@ function routeAction_(e, method) {
       case "getRequests": result = getRequests_(req); break;
       case "getRequestTrace": result = getRequestTrace_(req); break;
       case "assignInviteToRequest": result = assignInviteToRequest_(req); break;
+      case "adminCancelRequest": result = adminCancelRequest_(req); break;
       case "rebindLineUserId": result = rebindLineUserIdGuarded_(req); break;
       case "createLead": result = createLead_(req); break;
       case "createCard": result = createCard_(req); break;
@@ -20795,6 +20818,50 @@ function buildSpecialFormUrl_(inviteCode, mode, photoLimit, refCode) {
 /* ============================================================
  * [REPLACE] assignInviteToRequest_ - 把 ref 寫入 invite.referrer
  * ============================================================ */
+// v514 取消「待派碼」的申請單：只改狀態為 cancelled，不刪資料；已派碼的不能取消。
+function adminCancelRequest_(req) {
+  req = req || {};
+  requireAdminKey_(req);
+  var requestId = sanitizeText_(req.request_id || req.requestId);
+  if (!requestId) throw new Error("Missing request_id");
+  var operator = sanitizeText_(req.operated_by || req.operator || "admin");
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+  } catch (lockErr) {
+    throw new Error("系統忙碌，請稍後再試。");
+  }
+  try {
+    clearSheetRowCache_("request_db");
+    var request = findRowByField_("request_db", "request_id", requestId);
+    if (!request) throw new Error("Request not found");
+    var status = sanitizeText_(request.status).toLowerCase();
+    if (status === "cancelled") {
+      return { ok: true, version: HSC_VERSION, action: "adminCancelRequest", request: request, unchanged: true };
+    }
+    if (status !== "pending" || sanitizeText_(request.assigned_invite_code)) {
+      throw new Error("只有待派碼的申請單可以取消");
+    }
+    var updated = shallowClone_(request);
+    updated.status = "cancelled";
+    updated.note = mergeNote_(updated.note, "cancelled_at=" + nowIso_() + " by=" + operator);
+    updateRowByName_("request_db", request.__rowNum, updated);
+    writeOpsLog_({
+      module: "invite",
+      action: "request_cancelled",
+      target_id: requestId,
+      before_status: "pending",
+      after_status: "cancelled",
+      operator: operator,
+      note: "後台取消申請單"
+    });
+    return { ok: true, version: HSC_VERSION, action: "adminCancelRequest", request: updated };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function assignInviteToRequest_(req) {
   ensureSchemasOrThrow_(["request_db", "invite_db"]);
 
@@ -20812,8 +20879,12 @@ function assignInviteToRequest_(req) {
 
   // === v7.16: 取出 request 的 ref(推薦來源)===
   var ref = sanitizeText_(request.ref);
+  // v514：後台勾選「公司代申請（不算分潤）」→ 推薦人固定記公司根代理 TW0001
+  var companyHandled = toBoolean_(req.company_handled);
+  if (companyHandled) ref = SYSTEM_PROTECTED_UPGRADE_IDS[0];
 
   var currentStatus = sanitizeText_(request.status).toLowerCase();
+  if (currentStatus === "cancelled") throw new Error("此申請單已取消，不能派碼");
   if (currentStatus === "assigned" && sanitizeText_(request.assigned_invite_code)) {
     var existingCode = sanitizeText_(request.assigned_invite_code);
 
@@ -20866,7 +20937,8 @@ updatedRequest.status = "assigned";
 updatedRequest.assigned_invite_code = inviteCode;
 updatedRequest.assigned_by = sanitizeText_(req.operated_by || req.operator || "admin");
 updatedRequest.assigned_at = nowIso;
-updatedRequest.note = mergeNote_(updatedRequest.note, ref ? ("ref=" + ref) : "");
+if (companyHandled) updatedRequest.ref = ref;
+updatedRequest.note = mergeNote_(updatedRequest.note, ref ? ("ref=" + ref + (companyHandled ? " company_handled" : "")) : "");
 updateRowByName_("request_db", request.__rowNum, updatedRequest);
 
  // 派碼記錄寫入 ops_log
