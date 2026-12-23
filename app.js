@@ -542,18 +542,24 @@ function getReferralSourceCode_(p){
   const urlRef = getRefFromUrl_();
   if(urlRef && urlRef !== FACADE_SAMPLE_ID) return urlRef;
 
-  const trackedRef = readRefTrack_();
-  if(trackedRef && trackedRef !== FACADE_SAMPLE_ID) return trackedRef;
+  // ★ 2026-12-23：正在看某張名片時，推薦來源就是這張名片本人，優先於 30 天內記住的舊推薦碼。
+  // 先用網址上的 id（名片資料還沒載入完也不會認錯人），再用畫面上的名片資料。
+  const pageCardId = normalizeId_(getIdFromUrl_());
+  if(pageCardId && pageCardId !== FACADE_SAMPLE_ID) return pageCardId;
 
   const active = p || getActiveCardPayload_();
   if(active){
     const code =
+      text(pick(active, ["id"])) ||
       text(pick(active, ["agent_id"])) ||
       text(pick(active, ["service_agent"])) ||
-      text(pick(active, ["referrer"])) ||
-      text(pick(active, ["id"]));
+      text(pick(active, ["referrer"]));
     if(code && code !== FACADE_SAMPLE_ID) return code;
   }
+
+  // 名片館首頁（畫面是門面樣品卡）沒帶 ?ref= 時，才用之前記住的推薦碼
+  const trackedRef = readRefTrack_();
+  if(trackedRef && trackedRef !== FACADE_SAMPLE_ID) return trackedRef;
 
   // ★ 真的找不到來源：回傳空字串，讓後台清楚知道「這筆是無推薦來源的自然流量」，
   // 不再 fallback 回 FACADE_SAMPLE_ID（TW0001）誤植分潤對象。
