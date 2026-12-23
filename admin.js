@@ -762,9 +762,11 @@ function buildInviteReplyText(request) {
   }
 
   // ── DELIVERY PANEL ──
+let deliveryPanelCardId = '';
 function syncDeliveryControlPanel(card) {
     if (!card) return;
     const id = textOf(card.id || card.card_id);
+    deliveryPanelCardId = id;
     const meta = buildWalletModeMeta(card);
     const mode = resolveWalletModeFromMeta(meta);
     const unpaid = !isPaid(card);
@@ -809,14 +811,24 @@ function syncDeliveryControlPanel(card) {
       summaryEl.querySelector('#btnCopyCardPublicUrl')?.addEventListener('click', () => copyText(buildPreviewLink(id), '📇 已複製智慧名片連結(可分享)'));
     }
 
-    if (typeof window.renderDeliveryLinks === 'function') window.renderDeliveryLinks(id, meta.referral_link, card.line_user_id, undefined, strongEditKey(card));
+    const needEditKey = !unpaid && !strongEditKey(card) && !card.__editKeyRequested;
+    if (needEditKey) card.__editKeyPending = true;
+    if (typeof window.renderDeliveryLinks === 'function') window.renderDeliveryLinks(id, meta.referral_link, card.line_user_id, undefined, strongEditKey(card), {
+      recipientName: textOf(card.name || card.owner_name),
+      unpaid,
+      keyPending: !!card.__editKeyPending,
+    });
     // 已付款但還沒有專屬鑰匙（舊卡）→ 背景補發一把，拿到後重畫，連結就會帶鑰匙（每張卡只會補一次）
-    if (!unpaid && !strongEditKey(card) && !card.__editKeyRequested) {
+    if (needEditKey) {
       card.__editKeyRequested = true;
       apiPost('adminGetCardEditLink', { card_id: id }).then(res => {
         const key = res?.url ? new URL(res.url).searchParams.get('update_token') : '';
-        if (key) { card.update_token = key; syncDeliveryControlPanel(card); }
-      }).catch(() => {});
+        if (key) card.update_token = key;
+      }).catch(() => {}).then(() => {
+        card.__editKeyPending = false;
+        // 等鑰匙時若已切到別張卡，就不重畫，避免畫面跳回上一位而傳錯人
+        if (deliveryPanelCardId === id) syncDeliveryControlPanel(card);
+      });
     }
     if (typeof window.renderDeliveryCopyTexts === 'function') {
       const texts = [

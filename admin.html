@@ -2120,7 +2120,7 @@ input:focus, textarea:focus, select:focus { outline: none; }
   // Render cards list moved to admin.js (single source of truth)
 // Render delivery links
   // v513 路線 2：editKey＝這張卡的專屬鑰匙（admin.js 傳入），有就放進交付卡／更新入口，沒有就維持舊格式
-  window.renderDeliveryLinks = function(cardId, referralLink, lineUserId, customerName, editKey) {
+  window.renderDeliveryLinks = function(cardId, referralLink, lineUserId, customerName, editKey, opts = {}) {
     const wrap = $('#deliveryLinksWrap');
     if (!wrap) return;
     const base = 'https://angel-namecard.letssyncus.com/';
@@ -2187,6 +2187,9 @@ ${refUrl}
         </div>
         <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;font-family:inherit;color:var(--ink2);">${escHtml(deliveryText)}</div>
         <button class="btn btn-primary btn-full" id="btnCopyDeliveryText" style="margin-top:10px;">📋 複製整段文案傳給客戶</button>
+        <button class="btn btn-ok btn-full" id="btnLineDeliveryText" style="margin-top:8px;" ${opts.unpaid || opts.keyPending ? 'disabled' : ''}>${opts.unpaid ? '📲 付款確認後才能用 LINE 傳送' : opts.keyPending ? '⏳ 交付卡連結準備中…' : `📲 用 LINE 傳送給 ${escHtml(opts.recipientName || '')}（${escHtml(cardId)}）`}</button>
+        <div style="margin-top:6px;font-size:12px;line-height:1.6;color:var(--danger);">⚠️ 只傳給本人，不要傳群組：拿到交付卡連結的人可以修改名片。</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--ink3);">手機：LINE 會帶入文案，選人後傳送。電腦：會複製文案並嘗試打開 LINE（沒跳出來就自己點開），選好聊天室後按 Ctrl＋V 貼上。</div>
       </div>
     `;
 
@@ -2230,6 +2233,21 @@ ${refUrl}
         navigator.clipboard?.writeText(deliveryText).then(()=>window._hscToast?.('✅ 已複製完整交付文案')).catch(()=>window._hscToast?.('複製失敗'));
       });
     }
+
+    // 用 LINE 傳送：只負責開 LINE 與帶入／複製文案，由操作者自己選人、按傳送
+    document.getElementById('btnLineDeliveryText')?.addEventListener('click', async () => {
+      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+      let copied = false;
+      try { await navigator.clipboard.writeText(deliveryText); copied = true; } catch (e) {}
+      if (isMobile) {
+        window.location.href = 'https://line.me/R/share?text=' + encodeURIComponent(deliveryText);
+        return;
+      }
+      // 電腦版 LINE 不支援帶入文字；沒複製成功就不開，避免貼到上一位的文案
+      if (!copied) { window._hscToast?.('❌ 複製失敗，請改按上方「複製整段文案」'); return; }
+      window._hscToast?.('✅ 已複製，請到 LINE 選人後按 Ctrl＋V');
+      window.location.href = 'line://nv/chat';
+    });
 
     // 綁定個別連結複製按鈕
     wrap.querySelectorAll('[data-copy]').forEach(btn => {
