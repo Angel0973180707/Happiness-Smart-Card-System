@@ -17190,7 +17190,7 @@ function assignPaymentToCard_(req) {
 // 原檔:
 //   const HSC_VERSION = "v7.12.2-payment-type-routing";
 // 改為:
-const HSC_VERSION = "v514";
+const HSC_VERSION = "v515";
 
 /* ============================================================
  * ======= [ADD] LIFF URL 轉換工具(v7.15 LINE 整合)==========
@@ -20882,6 +20882,9 @@ function assignInviteToRequest_(req) {
   // v514：後台勾選「公司代申請（不算分潤）」→ 推薦人固定記公司根代理 TW0001
   var companyHandled = toBoolean_(req.company_handled);
   if (companyHandled) ref = SYSTEM_PROTECTED_UPGRADE_IDS[0];
+  // v515：代申請的身分（港都記者／其他單位名稱），記在邀請碼與申請單備註，供名單分辨
+  var identity = companyHandled ? sanitizeText_(req.company_identity).replace(/[\[\]|\r\n]/g, "").slice(0, 30) : "";
+  var identityTag = identity ? (" [身分:" + identity + "]") : "";
 
   var currentStatus = sanitizeText_(request.status).toLowerCase();
   if (currentStatus === "cancelled") throw new Error("此申請單已取消，不能派碼");
@@ -20919,7 +20922,7 @@ function assignInviteToRequest_(req) {
 
   invite.used_count = "0";
   invite.max_use = "1";
-  invite.note = "request:" + requestId + (ref ? (" ref:" + ref) : "");
+  invite.note = "request:" + requestId + (ref ? (" ref:" + ref) : "") + identityTag;
   invite.tenant = sanitizeText_(request.tenant) || CONFIG.DEFAULT_TENANT;
   invite.plan = "free";
   invite.source = ref ? "request_assigned_with_ref" : "request_assigned";  // ← 區分來源
@@ -20938,7 +20941,7 @@ updatedRequest.assigned_invite_code = inviteCode;
 updatedRequest.assigned_by = sanitizeText_(req.operated_by || req.operator || "admin");
 updatedRequest.assigned_at = nowIso;
 if (companyHandled) updatedRequest.ref = ref;
-updatedRequest.note = mergeNote_(updatedRequest.note, ref ? ("ref=" + ref + (companyHandled ? " company_handled" : "")) : "");
+updatedRequest.note = mergeNote_(updatedRequest.note, ref ? ("ref=" + ref + (companyHandled ? " company_handled" : "") + identityTag) : "");
 updateRowByName_("request_db", request.__rowNum, updatedRequest);
 
  // 派碼記錄寫入 ops_log
@@ -20948,7 +20951,7 @@ updateRowByName_("request_db", request.__rowNum, updatedRequest);
     target_id: requestId,
     after_status: "assigned",
     operator: sanitizeText_(req.operated_by || req.operator || "admin"),
-    note: "邀請碼:" + inviteCode + (ref ? (" 推薦人:" + ref) : "")
+    note: "邀請碼:" + inviteCode + (ref ? (" 推薦人:" + ref) : "") + identityTag
   });
 
   return {

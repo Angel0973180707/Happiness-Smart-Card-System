@@ -831,10 +831,20 @@ input:focus, textarea:focus, select:focus { outline: none; }
             <label>備註（選填）</label>
             <input type="text" id="assignInviteNote" placeholder="選填">
           </div>
-          <label style="display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:14px;cursor:pointer;">
-            <input type="checkbox" id="assignCompanyHandled" style="width:18px;height:18px;flex:none;">
-            <span>港都／公司代申請（推薦人記 TW0001，不算分潤）</span>
-          </label>
+          <div class="field">
+            <label>申請人身分</label>
+            <select id="assignApplicantType" onchange="document.getElementById('assignOtherUnitField').style.display=(this.value==='custom'||this.value==='other')?'':'none';document.getElementById('assignOtherUnitLabel').textContent=this.value==='custom'?'港都分類名稱（必填，會自動成為名單的新分頁）':'其他單位名稱（必填）'">
+              <option value="">一般申請（照原本推薦人）</option>
+              <option value="港都記者">港都記者（公司代申請，不算分潤）</option>
+              <option value="港都顧問">港都顧問（公司代申請，不算分潤）</option>
+              <option value="custom">港都其他分類（自己填，不算分潤）</option>
+              <option value="other">其他單位（公司代申請，不算分潤，不列入港都名單）</option>
+            </select>
+          </div>
+          <div class="field" id="assignOtherUnitField" style="display:none;">
+            <label id="assignOtherUnitLabel">其他單位名稱（必填）</label>
+            <input type="text" id="assignOtherUnit" maxlength="30" placeholder="請填名稱">
+          </div>
           <button class="btn btn-primary btn-full" id="btnAssignInviteToRequest">✅ 確認派發</button>
         </div>
       </div>

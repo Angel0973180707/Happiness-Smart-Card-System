@@ -329,9 +329,9 @@ function buildInviteReplyText(request) {
 
   // ── REQUEST API ──
   async function getRequests() { return apiGet("getRequests"); }
-  async function assignInviteToRequest(requestId, inviteCode = null, companyHandled = false) {
+  async function assignInviteToRequest(requestId, inviteCode = null, companyIdentity = "") {
     const payload = { request_id: requestId };
-    if (companyHandled) payload.company_handled = true;
+    if (companyIdentity) { payload.company_handled = true; payload.company_identity = companyIdentity; }
     if (inviteCode) payload.invite_code = inviteCode;
     return apiPost("assignInviteToRequest", payload);
   }
@@ -1791,12 +1791,24 @@ syncDeliveryControlPanel(card);
     const request = state.requests.find(r => textOf(r.request_id) === requestId);
     if (!request) { toast("找不到對應申請單"); return; }
     if (textOf(request.status).toLowerCase() !== "pending") { toast("該申請單已非 pending 狀態"); return; }
+    const typeSel = $("#assignApplicantType");
+    const otherInput = $("#assignOtherUnit");
+    const applicantType = textOf(typeSel?.value);
+    // 「港都」開頭的身分會進港都名單的同名分頁；其他單位一律不用「港都」開頭
+    const customName = textOf(otherInput?.value).replace(/[\[\]|:\\/?*']/g, "").trim();
+    let companyIdentity = applicantType;
+    if (applicantType === "custom" || applicantType === "other") {
+      if (!customName) { toast("請填寫名稱"); otherInput?.focus(); return; }
+      if (applicantType === "other" && customName.startsWith("港都")) { toast("港都的分類請選「港都其他分類」"); return; }
+      companyIdentity = applicantType === "custom" ? "港都" + customName.replace(/^港都/, "") : customName;
+      if (companyIdentity === "港都") { toast("請填寫分類名稱"); otherInput?.focus(); return; }
+    }
     const btn = $("#btnAssignInviteToRequest");
     setBtnLoading(btn, true);
     try {
-      const companyBox = $("#assignCompanyHandled");
-      const result = await assignInviteToRequest(requestId, null, !!companyBox?.checked);
-      if (companyBox) companyBox.checked = false;
+      const result = await assignInviteToRequest(requestId, null, companyIdentity);
+      if (typeSel) { typeSel.value = ""; typeSel.dispatchEvent(new Event("change")); }
+      if (otherInput) otherInput.value = "";
       const immediateRequest = result?.request || result?.data?.request || null;
       if (immediateRequest) {
         const full = { ...immediateRequest, form_url: result?.form_url || immediateRequest.form_url || "" };
