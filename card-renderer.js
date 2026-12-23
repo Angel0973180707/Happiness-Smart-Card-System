@@ -1,7 +1,10 @@
 /* ============================================================
    card-renderer.js
    HSC 唯一渲染模組
-   v8.4.5-cta-stability
+   v8.4.6-photo-full
+
+   v8.4.6 更新:
+   - 照片牆完整顯示不裁切（showFullPhoto_）
 
    v8.4.5 更新:
    - getCtaLimitFromPayload：掃描邏輯改為全範圍掃描，遇空隙不中斷，確保所有 CTA 都被找到
@@ -1154,6 +1157,35 @@
     img.style.transform       = "scale(" + scale + ") rotate(" + rotate + "deg)";
   }
 
+  // v8.4.6:照片完整顯示不裁切。單張時外框跟著照片比例；多張維持固定格子,空白處用同一張照片的模糊版補滿。
+  // 客戶自己放大或旋轉過的照片,維持原本的裁切設定。
+  function showFullPhoto_(tile, img, meta, isSingle) {
+    if (Number(meta && meta.scale) > 1 || Number(meta && meta.rotate)) return;
+    tile.classList.add("photo-full");
+    img.style.objectFit = "contain";
+    img.style.objectPosition = "50% 50%";
+    img.style.transform = "";
+    img.addEventListener("load", function () {
+      var w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h) return;
+      var ratio = w / h;
+      if (isSingle) img.style.aspectRatio = String(Math.min(2.4, Math.max(0.6, ratio)));
+      var old = tile.querySelector(".photo-backdrop");
+      if (old) old.remove();
+      var boxRatio = img.clientHeight ? img.clientWidth / img.clientHeight : 1;
+      if (Math.abs(ratio / boxRatio - 1) < 0.02) return;
+      var bg = document.createElement("img");
+      bg.className = "photo-backdrop";
+      bg.alt = "";
+      bg.setAttribute("aria-hidden", "true");
+      // 與主照片同樣的載入方式,瀏覽器才會共用快取、不重複下載
+      bg.referrerPolicy = img.referrerPolicy;
+      if (img.crossOrigin !== null) bg.crossOrigin = img.crossOrigin;
+      bg.src = img.currentSrc || img.src;
+      tile.insertBefore(bg, img);
+    });
+  }
+
   // v8.4.3:統一 ≥5 觸發 carousel
   function shouldUsePhotoCarousel_(photoCount /*, plan */) {
     return Number(photoCount) >= 5;
@@ -1182,6 +1214,7 @@
 
       var meta = getPhotoMeta(p, item.key);
       applyPhotoMetaToImg(img, meta, preview.fit_mode);
+      showFullPhoto_(tile, img, meta, false);
 
       if (isLocalUrl(item.url)) {
         img.src = item.url;
@@ -1375,6 +1408,7 @@
 
         var meta = getPhotoMeta(p, item.key);
         applyPhotoMetaToImg(img, meta, preview.fit_mode);
+        showFullPhoto_(tile, img, meta, photos.length === 1);
 
         if (isLocalUrl(item.url)) {
           img.src = item.url;
@@ -1513,7 +1547,7 @@
           img.style.maxWidth = "none";
           img.style.maxHeight = "none";
           img.style.display = "block";
-          img.style.objectFit = fitMode;
+          img.style.objectFit = tile.classList.contains("photo-full") ? "contain" : fitMode;
           img.style.margin = "0";
         }
       });
@@ -1660,7 +1694,7 @@
     renderShell:             renderShell,
     mergeLite:               mergeLite,
     mergeCardData:           mergeCardData,
-    version: "HSC-card-renderer-v8.4.5-cta-stability"
+    version: "HSC-card-renderer-v8.4.6-photo-full"
   };
 
   global.HscCardRenderer  = api;
